@@ -72,7 +72,7 @@ VL 和 Structure 只用 GPU。CPU 首轮发现需要升级的页面仍完成 OCR
 渲染出的视频帧建议一次送整个文件夹，复用温热进程。
 
 `ocr_smart.ps1` 只以 `/health.active_jobs` 判断 API 是否忙；字段缺失或无法读取是 `readiness_unknown`，不是空闲。
-`ocr_smart.ps1` 和 `ocr_once.ps1` 默认返回每个文件的精简摘要、覆盖/质量状态、路由及输出路径；逐页文字和坐标从 `results[].output_files.json` 或 objective 文件读取。需要完整 JSON 时加 `-Full`。
+`ocr_smart.ps1` 和 `ocr_once.ps1` 默认返回每个文件的精简摘要、覆盖/质量状态、路由及输出路径；查看逐页结果时，从 `results[].output_files.json` 指向的文件里读取 `pages[].blocks[]` 的文字和坐标，按各自的 `coordinate_reference` 解释坐标，`objective` 附件只用于查看诊断信息和计数。需要完整 JSON 时加 `-Full`。
 CLI 与 API 共用 `auto` 分流：简单扫描 PDF、法律表单、送达地址确认书、空白表格和纯文字 PDF
 先走 `ocr`；逐页判断空文本、低置信及表格/公式内容信号，仅升级问题页到本地 `vl`，不按文件名猜版式。
 表格线判断只认细线，先去掉字幕条、标题栏和暗角等整块深色区域。
