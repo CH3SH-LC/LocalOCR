@@ -105,6 +105,7 @@ PDF 坐标明确是渲染像素，并记录 `render_scale` 与尺寸，不伪装
 | HTTP 入口 | 结果 |
 |---|---|
 | `GET /health` | API 身份、active_jobs、worker/模型与资源状态 |
+| 内部 `POST /internal/release-idle-gpu` | 调度器按服务进程号和启动时刻核对本次实例。只回收主槽和 VL 槽里空闲的显卡模型，保留 CPU 计算、整个请求和接口。仍在用或无法确认时拒绝释放。 |
 | `GET /jobs/{job_key}` | 持久任务状态及 cache 可用性 |
 | `POST /jobs/{job_key}/cancel` | 取消准确的在途任务；不存在/已终态不影响其它任务 |
 | `POST /ocr/path` / `POST /ocr/file` | 路径/上传识别；上传识别也不阻塞异步健康接口 |

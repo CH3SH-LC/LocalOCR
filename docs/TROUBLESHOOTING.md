@@ -202,7 +202,9 @@ LocalOCR 的温热 worker 可能持有最后使用的模型。启动 Ollama、�
 .\ocr_once.ps1 "E:\path\image.png" -StopAfter
 ```
 
-只有 stop 的 PID/启动身份与端口核验全部成功，release 才会报告已释放。
+手动执行上面的完整释放和 `-StopAfter` 仍会停服务，须先确认没有在途请求。
+自动调度使用 `release_resources.ps1 -IdleGpuOnly`。没有服务且确认端口空闲时直接成功；服务在用时只回收空闲显卡模型，不中断文件之间的处理、CPU 识别或回传。
+旧服务不支持、服务身份变化、显卡工作槽仍忙或状态不明时返回失败，不会强制停服。
 `-StopAfter` 清理失败返回 `resource_release_failed` 并保留 `ocr_result`，不能把识别成功冒充资源释放成功。
 
 ## 13. PP-StructureV3 报 Invalid OCR version

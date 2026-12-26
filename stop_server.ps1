@@ -6,7 +6,8 @@ param(
     [ValidateRange(1, 10)]
     [int]$GraceSec = 5,
     [ValidateRange(1, 10)]
-    [int]$WslTimeoutSec = 10
+    [int]$WslTimeoutSec = 10,
+    [switch]$IdleGpuOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,8 +77,8 @@ listeners = []
 try:
     connections = psutil.net_connections(kind="tcp")
 except (psutil.Error, OSError):
-    connections = []
-for connection in connections:
+    connections = None
+for connection in connections or []:
     local = connection.laddr
     if connection.status != psutil.CONN_LISTEN or not local or local.port != port:
         continue
@@ -96,6 +97,7 @@ print(json.dumps({
     "port": port,
     "servers": servers,
     "listeners": listeners,
+    "listeners_known": connections is not None,
     "identity_matches": identity_matches,
 }, ensure_ascii=False))
 '@
@@ -275,7 +277,7 @@ function Remove-ServerPidFile {
     }
 }
 
-Write-Host "[LocalOCR] Stopping API server on ${HostAddress}:$Port ..." -ForegroundColor Cyan
+if (-not $IdleGpuOnly) { Write-Host "[LocalOCR] Stopping API server on ${HostAddress}:$Port ..." -ForegroundColor Cyan }
 
 try {
     $health = Get-LocalOcrHealth
@@ -300,12 +302,18 @@ try {
     }
 
     $snapshot = Get-LocalOcrSnapshot -ExpectedPid $serverPid -ExpectedStart $serverStart
+    if ($IdleGpuOnly -and ($snapshot.listeners_known -isnot [bool] -or -not $snapshot.listeners_known -or
+            $snapshot.port -ne $Port -or $null -eq $snapshot.servers -or $null -eq $snapshot.listeners -or
+            @($snapshot.listeners | Where-Object { $null -eq $_.pid }).Count)) {
+        throw "Cannot confirm LocalOCR listener state."
+    }
     if ($healthHasIdentity) {
         $target = Get-ServerByPid -Snapshot $snapshot -ServerPid $serverPid -ServerStart $serverStart
         if ($null -eq $target) {
             throw "LocalOCR health identity (pid=$serverPid, start=$serverStart) does not match the process on port $Port. Refusing to stop it."
         }
     } else {
+        if ($IdleGpuOnly -and $null -ne $health) { throw "Invalid LocalOCR health response." }
         $servers = @($snapshot.servers)
         if ($servers.Count -eq 0 -and @($snapshot.listeners).Count -eq 0 -and -not (Test-WindowsPortOccupied)) {
             # Without a verified server identity this port may simply be an
@@ -314,6 +322,7 @@ try {
             Write-Host "[LocalOCR] API is already stopped on port $Port." -ForegroundColor Green
             return
         }
+        if ($IdleGpuOnly) { throw "Cannot verify LocalOCR service identity." }
         if ($servers.Count -ne 1) {
             throw "Could not identify exactly one legacy LocalOCR server for port $Port; refusing to stop it."
         }
@@ -323,6 +332,19 @@ try {
     }
 
     Assert-TargetOwnsPort -Snapshot $snapshot -ServerPid $serverPid
+    if ($IdleGpuOnly) {
+        if ($health.service -cne 'localocr' -or $health.ok -isnot [bool] -or @($snapshot.servers).Count -ne 1) {
+            throw "Cannot confirm a single healthy LocalOCR service."
+        }
+        $body = @{server_pid=$serverPid; server_start_time=$serverStart} | ConvertTo-Json -Compress
+        $result = Invoke-RestMethod -Uri "http://$($HostAddress):$Port/internal/release-idle-gpu" -Method Post `
+            -ContentType 'application/json' -Body $body -TimeoutSec 20 -MaximumRedirection 0 -NoProxy
+        if ($result.released -isnot [bool] -or -not $result.released -or
+                $serverPid -ne $result.server_pid -or $serverStart -ne $result.server_start_time) {
+            throw "LocalOCR did not confirm idle GPU release."
+        }
+        return
+    }
     Write-Host "[LocalOCR] Sending TERM to verified server PID $serverPid (port $Port) ..." -ForegroundColor Cyan
     [void](Send-TargetSignal -ProcessId $serverPid -Signal "TERM")
     $afterTerm = Wait-TargetGone -ServerPid $serverPid -ServerStart $serverStart -WaitSec $GraceSec

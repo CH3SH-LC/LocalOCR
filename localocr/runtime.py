@@ -260,8 +260,9 @@ class InferenceRuntime:
 
     @property
     def pid(self) -> int | None:
-        process = self._process
-        return process.pid if process is not None and process.is_alive() else None
+        with self._state_lock:
+            process = self._process
+            return process.pid if process is not None and process.is_alive() else None
 
     def _start(self, profile_id: str, revision: str | None = None, device: str = "gpu:0") -> None:
         with self._state_lock:
@@ -427,10 +428,23 @@ class InferenceRuntime:
         finally:
             self._call_lock.release()
 
+    def release_idle_gpu(self) -> bool:
+        # _start takes this same lock. A new predict can enter but cannot
+        # start using the slot until cleanup finishes. Never claim its call lock.
+        with self._state_lock:
+            if self._process is None:
+                return self.device is None and not self._call_lock.locked()
+            if self.device == "cpu":
+                return True
+            if (self._call_lock.locked() or not self.device
+                    or not self.device.startswith("gpu:") or not self.device[4:].isdecimal()):
+                return False
+            self.close()
+            return True
+
     def close(self) -> None:
         with self._state_lock:
             process, connection = self._process, self._connection
-            self._process, self._connection = None, None
             self.profile_id, self.generation, self.loaded = None, None, False
             self.profile_revision, self.device = None, None
             if process is not None:
@@ -455,6 +469,9 @@ class InferenceRuntime:
                         "worker_cleanup_failed",
                         "Inference worker did not stop; refusing further work.",
                     )
+            # Keep a failed cleanup visible on the next release attempt.
+            self._process, self._connection = None, None
+            if process is not None:
                 process.close()
             if connection is not None:
                 connection.close()

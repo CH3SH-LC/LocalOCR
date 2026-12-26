@@ -157,6 +157,17 @@ class OCRService:
         finally:
             close_host_memory_probe()
 
+    def release_idle_gpu(self) -> bool:
+        with self._state_lock:
+            lease = (self._execution or {}).get("lease")
+            if self._closed or self._terminal_persistence_failure is not None:
+                return False
+            if lease is not None and getattr(lease, "token", None) != "":
+                return False
+        return self._runtime.release_idle_gpu() and (
+            self._vl_runtime is self._runtime or self._vl_runtime.release_idle_gpu()
+        )
+
     def _close_runtimes(self) -> None:
         try:
             self._runtime.close()

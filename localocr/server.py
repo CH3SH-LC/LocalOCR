@@ -83,7 +83,10 @@ async def check_local_request(request: Request, call_next):
         if not same_origin:
             return JSONResponse({"detail": "Cross-origin requests are not allowed"}, status_code=403)
     if request.method == "POST":
-        expected = {"/ocr/path": "application/json", "/ocr/file": "multipart/form-data"}.get(request.url.path.rstrip("/"))
+        expected = {
+            "/ocr/path": "application/json", "/ocr/file": "multipart/form-data",
+            "/internal/release-idle-gpu": "application/json",
+        }.get(request.url.path.rstrip("/"))
         content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
         if expected is not None and content_type != expected:
             return JSONResponse({"detail": f"Content-Type must be {expected}"}, status_code=415)
@@ -135,6 +138,20 @@ def health() -> dict:
         "service_memory_peak_bytes": max(service._runtime.peak_memory_bytes, vl_runtime.peak_memory_bytes),
         "service_memory_limit_bytes": service._runtime.memory_limit_bytes,
     }
+
+
+class IdleGpuRelease(BaseModel):
+    server_pid: int
+    server_start_time: float
+
+
+@app.post("/internal/release-idle-gpu", include_in_schema=False)
+def release_idle_gpu(expected: IdleGpuRelease):
+    if (expected.server_pid, expected.server_start_time) != (os.getpid(), psutil.Process().create_time()):
+        return JSONResponse({"detail": "localocr_instance_changed"}, status_code=409)
+    if not get_service().release_idle_gpu():
+        return JSONResponse({"detail": "localocr_gpu_busy_or_unknown"}, status_code=409)
+    return {"released": True, "server_pid": expected.server_pid, "server_start_time": expected.server_start_time}
 
 
 @app.get("/jobs/{job_key}")

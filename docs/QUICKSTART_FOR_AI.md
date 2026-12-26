@@ -131,7 +131,8 @@ API 本身不导入 Paddle；OCR/Structure 使用主温热槽，VL 使用独立�
 .\ocr_once.ps1 "E:\某图片.png" -Engine auto -StopAfter
 ```
 
-启动其他重 GPU 任务前，也可以显式释放：
+视频和本地大模型的自动显卡调度只释放闲置的显卡模型，不停识字接口或 CPU 任务。
+手动完整释放会停止整个识字接口。确认没有在途请求后再执行：
 
 ```powershell
 .\release_resources.ps1
