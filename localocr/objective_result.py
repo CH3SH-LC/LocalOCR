@@ -119,6 +119,15 @@ def annotate_result(
     text_blocks = _text_blocks(pages)
     quality_flags: list[str] = list(result.get("additional_quality_flags") or [])
     uncertainty: list[str] = []
+    review_indices = [
+        observation["page_index"]
+        for page, observation in zip(pages, observations, strict=True)
+        if not observation["nonempty_text_block_count"]
+        and isinstance(first := page.get("first_pass_evidence"), dict)
+        and _text_blocks([first])
+    ]
+    if review_indices:
+        quality_flags.append("empty_after_escalation")
 
     if source_info["unsupported"]:
         quality_flags.append("unsupported")
@@ -200,6 +209,7 @@ def annotate_result(
         and not source_info["unsupported"]
         and coverage["status"] == "complete"
         and not coverage.get("exclusions")
+        and not review_indices
         and normalized_execution == "completed"
         and not any(flag in quality_flags for flag in ("partial_coverage", "low_confidence", "corrupt"))
     )
@@ -286,6 +296,8 @@ def annotate_result(
             "nonempty_text": "strip(text) != ''",
         },
     }
+    if review_indices:
+        quality["review_page_indices"] = review_indices
     objective: dict[str, Any] = {
         "schema": OBJECTIVE_SCHEMA,
         "media_kind": identity["media_kind"],

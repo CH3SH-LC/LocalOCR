@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import Any
 
 
+REVIEW_NOTE = "初读有字，增强后未读到文字，请对照原页复核。"
+
+
 def atomic_write(path: Path, payload: bytes) -> None:
     """Publish a whole artifact or nothing; a job manifest is the final commit point."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +115,7 @@ def build_display_summary(result: dict[str, Any]) -> dict[str, Any]:
     )
     coverage_status = str(coverage.get("status") or "unknown")
     quality_status = str(quality.get("status") or "unknown")
+    review_indices = quality.get("review_page_indices") or []
 
     text_block_count = 0
     scores: list[float] = []
@@ -170,12 +174,13 @@ def build_display_summary(result: dict[str, Any]) -> dict[str, Any]:
     if execution_status != "completed":
         message = f"识别未完成（{execution_status}）；不能判断图片是否有文字。"
     elif outcome == "text_detected":
+        prefix = "" if review_indices else "识别完成："
         parts = [
-            f"识别完成：检测到 {text_block_count} 个文字块",
+            f"{prefix}检测到 {text_block_count} 个文字块",
             f"覆盖{coverage_label}",
             f"质量{quality_label}",
         ]
-        if mean_score is not None:
+        if mean_score is not None and not review_indices:
             parts.append(f"平均置信度 {mean_score * 100:.2f}%")
         parts.append("已自动升级到增强模型" if route_escalated else "未触发自动升级")
         message = "；".join(parts) + "。"
@@ -183,6 +188,9 @@ def build_display_summary(result: dict[str, Any]) -> dict[str, Any]:
         message = f"识别完成：已验证未检测到文字；覆盖{coverage_label}；质量{quality_label}。"
     else:
         message = "未提取到可确认文字，但当前证据不足以判断图片确实无文字。"
+    if review_indices:
+        numbers = "、".join(str(index + 1) for index in review_indices)
+        message = f"第 {numbers} 页{REVIEW_NOTE}" + message
     if "escalation_skipped_gpu_unavailable" in warnings:
         reason = str(route.get("device_reason") or "")
         cause = ("显卡被占用" if reason.startswith("gpu_busy:") else {
@@ -215,9 +223,12 @@ def _to_txt(result: dict, file_path: Path) -> str:
     if isinstance(display_summary, dict) and display_summary.get("message"):
         parts.append(f"摘要: {display_summary['message']}")
     parts.append("")
-    for page in result.get("pages", []):
-        idx = page.get("page_index", 0)
+    review_indices = set((result.get("quality") or {}).get("review_page_indices") or [])
+    for index, page in enumerate(result.get("pages", [])):
+        idx = page.get("page_index", index)
         parts.append(f"----- 第 {idx + 1} 页 -----")
+        if idx in review_indices:
+            parts.append(f"【{REVIEW_NOTE}】")
         for b in page.get("blocks", []):
             t = (b.get("text") or "").strip()
             if t:
@@ -243,9 +254,12 @@ def _to_md(result: dict, file_path: Path) -> str:
         parts.append(f"- 摘要: {display_summary['message']}\n")
     parts.append("\n")
     pages = result.get("pages", [])
-    for page in pages:
-        idx = page.get("page_index", 0)
+    review_indices = set((result.get("quality") or {}).get("review_page_indices") or [])
+    for index, page in enumerate(pages):
+        idx = page.get("page_index", index)
         parts.append(f"## 第 {idx + 1} 页\n\n")
+        if idx in review_indices:
+            parts.append(f"> {REVIEW_NOTE}\n\n")
         for b in page.get("blocks", []):
             t = (b.get("text") or "").strip()
             if not t:

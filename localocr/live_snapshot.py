@@ -101,6 +101,7 @@ def inventory(data_root, now, cache_path=None):
         flags=Counter(flag for r in latest.values()
                       for flag in set(r["job"].get("result", {}).get("quality", {}).get("flags", [])) if flag != "low_confidence"))
     names = dict(empty_observation="没读到字，不能证明无字", confidence_unavailable="模型没给置信分",
+                 empty_after_escalation="初读有字，增强后未读到文字，需复核",
                  escalation_skipped_gpu_unavailable="显卡不可用，更强一轮没跑起来")
     for key, counts in groups.items():
         metrics[key] = [dict(label=names.get(label, label), count=count, text=f"{names.get(label, label)}：{count:,} 份",
