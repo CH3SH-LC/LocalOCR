@@ -54,8 +54,8 @@ def make_cases(directory: Path):
         {'name': 'blank', 'file': 'blank.png', 'engine': 'ocr', 'text': '', 'critical': [], 'pages': 1, 'cer_max': 0},
         {'name': 'vl_plain', 'file': 'plain.png', 'engine': 'vl', 'text': '\n'.join(lines), 'critical': ['OCR-2026-0917', '1280.50'], 'pages': 1, 'cer_max': .04},
         {'name': 'vl_pdf', 'file': 'two.pdf', 'engine': 'vl', 'text': '\n'.join(lines + other), 'critical': ['CHECK-7319', '98.76'], 'pages': 2, 'cer_max': .04},
-        {'name': 'structure_table', 'file': 'table.png', 'engine': 'structure', 'critical': ['30.00', '45.00'], 'cells': [v for row in rows for v in row], 'pages': 1},
         {'name': 'auto_table', 'file': 'table.png', 'engine': 'auto', 'critical': ['30.00', '45.00'], 'pages': 1, 'escalation_required': True},
+        {'name': 'structure_table', 'file': 'table.png', 'engine': 'structure', 'critical': ['30.00', '45.00'], 'cells': [v for row in rows for v in row], 'pages': 1},
     ]
 
 
@@ -72,6 +72,8 @@ def main(argv=None) -> int:
     root = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(root)); sys.path.insert(0, str(root / 'tests'))
     from quality_metrics import character_error_rate, normalize, result_text, table_cells
+    from localocr.gpu_broker import GpuBrokerConflict, GpuBrokerError, GpuBrokerLeaseLost
+    from localocr.runtime import ExecutionError
     from localocr.service import OCRService
     from localocr.release_identity import execution_sha256
     from localocr.model_registry import load_model_profiles
@@ -85,13 +87,42 @@ def main(argv=None) -> int:
         if args.engine: cases = [case for case in cases if case['engine'] == args.engine]
         service = OCRService(tmp_dir=work / 'scratch', job_dir=work / 'jobs')
         try:
+            previous_group = None
             for case in cases:
+                # The automatic table still runs OCR first, then reuses the warm VL worker.
+                group = 'vl' if case.get('escalation_required') else case['engine']
+                if previous_group and group != previous_group:
+                    try:
+                        if not service.release_idle_gpu() or service.loaded_models:
+                            raise RuntimeError('Idle GPU models not released')
+                    except Exception as exc:
+                        report['stopped_reason'] = f'Release before {case["name"]}: {type(exc).__name__}: {exc}'
+                        print(report['stopped_reason'], file=sys.stderr, flush=True)
+                        break
+                previous_group = group
+                # Both slots sample the entire process tree. Limit their counters to this case.
+                service._runtime.peak_memory_bytes = service._vl_runtime.peak_memory_bytes = 0
                 start = time.monotonic(); before = list(service.loaded_models)
                 item = {'name': case['name'], 'engine': case['engine'], 'expected_pages': case['pages'], 'loaded_before': before, 'ok': False}
                 try:
-                    response = service.process_inputs([work / case['file']], engine_choice=case['engine'], write_files=False, timeout_sec=args.timeout_sec)
-                    if not response['ok']: raise RuntimeError(response.get('error_code') or response.get('status'))
-                    result = response['results'][0]; text = result_text(result)
+                    response = service.process_inputs([work / case['file']], engine_choice=case['engine'], device='gpu', write_files=False, timeout_sec=args.timeout_sec)
+                    if response.get('status') == 'cancelled' or response.get('error_code') == 'execution_cancelled':
+                        raise ExecutionError('execution_cancelled', 'GPU acceptance cancelled')
+                    if response.get('ok') is not True or response.get('status') == 'failed' or response.get('retryable') is False:
+                        code = response.get('error_code') or 'request_failed'
+                        if response.get('retryable') is False:
+                            report['stopped_reason'] = code
+                        raise ExecutionError(code, str(response.get('status')))
+                    result = response['results'][0]
+                    if result.get('execution_status') == 'cancelled':
+                        raise ExecutionError('execution_cancelled', 'GPU acceptance cancelled')
+                    if result.get('execution_status') != 'completed':
+                        raise RuntimeError(f'Incomplete execution: {result.get("execution_status")}')
+                    item['device'] = result.get('device')
+                    if (not service.device.startswith('gpu:') or item['device'] != service.device
+                            or result['route'].get('device') != service.device):
+                        raise AssertionError('Expected GPU execution in both result and route')
+                    text = result_text(result)
                     cer = character_error_rate(case['text'], text) if 'text' in case else None
                     missing = [v for v in case['critical'] if normalize(v) not in normalize(text)]
                     cells = table_cells(result)
@@ -102,18 +133,24 @@ def main(argv=None) -> int:
                     item.update(ok=page_ok and not missing and cells_ok and route_ok and (cer is None or cer <= case['cer_max']), cer=cer, cer_max=case.get('cer_max'), missing_critical=missing, table_cells=cells if 'cells' in case else None, table_cells_ok=cells_ok, coverage=coverage, route=result.get('route'), text=text, model_ids=result.get('models_used') or [result['model_id']], cache_status=result['cache_status'])
                     if result['cache_status'] != 'not_written': raise AssertionError('Benchmark unexpectedly used a result cache')
                 except Exception as exc:
-                    item.update(error=f'{type(exc).__name__}: {exc}', error_code=getattr(exc, 'code', None))
+                    code = getattr(exc, 'code', None)
+                    if isinstance(exc, GpuBrokerError):
+                        if isinstance(exc, GpuBrokerConflict): code = 'gpu_busy'
+                        elif isinstance(exc, GpuBrokerLeaseLost): code = 'gpu_lease_lost'
+                        else: code = 'broker_unavailable'
+                    item.update(ok=False, error=f'{type(exc).__name__}: {exc}', error_code=code)
                 item['elapsed_sec'] = round(time.monotonic() - start, 3)
-                item['process_peak_rss_bytes'] = service._runtime.peak_memory_bytes
+                item['process_peak_rss_bytes'] = max(service._runtime.peak_memory_bytes, service._vl_runtime.peak_memory_bytes) or None
                 report['cases'].append(item)
                 print(json.dumps({key: item.get(key) for key in ['name', 'ok', 'cer', 'elapsed_sec', 'error']}, ensure_ascii=False), flush=True)
                 (output / 'quality.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-                if item.get('error_code') in {'execution_cancelled', 'gpu_lease_lost', 'broker_unavailable'}:
+                if item.get('error_code') in {'execution_cancelled', 'gpu_lease_lost', 'broker_unavailable', 'gpu_busy', 'worker_cleanup_failed'}:
                     report['stopped_reason'] = item['error_code']
+                if 'stopped_reason' in report:
                     break
         finally:
             service.close()
-    report['ok'] = bool(report['cases']) and all(case['ok'] for case in report['cases'])
+    report['ok'] = bool(cases) and len(report['cases']) == len(cases) and all(case['ok'] for case in report['cases'])
     report['model_identities'] = {p.id: execution_sha256(p) for p in load_model_profiles().profiles.values()}
     (output / 'quality.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     return 0 if report['ok'] else 1
