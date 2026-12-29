@@ -12,7 +12,7 @@
 
 ## 安装和验证
 
-先在开发项目中更新 profile/adapter/相关测试。依赖升级在隔离环境中完成，确认版本集合后更新 `requirements/runtime-paddle-cu129.lock.txt`，不要对 current 运行 pip upgrade。
+先在开发项目中更新 profile/adapter/相关测试。依赖升级在隔离环境中完成，确认版本集合后更新 `requirements/runtime-paddle-cu129.lock.txt`，不要对 current 运行 pip upgrade。下文的 `<unique-candidate-name>` 连同尖括号一起换成同一个未用过的候选名。
 
 ```bash
 cd "<LocalOCR 的 WSL 根目录>"
@@ -37,13 +37,16 @@ bash scripts/run_in_wsl.sh scripts/manage_runtime.py validate --allow-heavy
 
 ## 激活、实机回读与回滚
 
-先在 Windows 使用现有身份校验停止入口，确认没有在途工作，不强制杀别的服务：
+候选验收通过后，先确认没有在途作业（包括项目 `_server/jobs` 下仍在排队、执行或取消中的任务），切换期间不要提交新任务。
+
+- **全新机首次激活**。确认从未启用过 LocalOCR，`/root/localocr-runtimes/` 下没有 `current`、`previous`（包括失效链接），没有遗留服务，Windows 和 WSL 的 18665 端口均无监听，才直接执行下方 WSL 激活步骤。此时没有服务要停，Windows 停止脚本取进程快照却需要 `current/bin/python`。旧机恢复时链接丢失、损坏或状态不明，先查清原运行环境，不能按首装处理。
+- **已有正式版本**。服务运行时先核对 `/health` 的服务身份，等到 `active_jobs` 为空列表，缺项或身份不明先排查。即使服务已停，也从 Windows 项目目录运行下面的停止脚本，核实已停再继续。脚本报错就停止切换，不手动杀进程。
 
 ```powershell
 .\stop_server.ps1
 ```
 
-随后在 WSL 激活当前所选候选：
+两种情况都在 WSL 用通过验收的候选执行激活。`activate` 会再次检查 18665 端口，只有连接被拒绝才通过停机检查。不要手工创建或改指 `current`。
 
 ```bash
 LOCALOCR_RUNTIME=/root/localocr-runtimes/<unique-candidate-name> \
@@ -53,6 +56,8 @@ LOCALOCR_RUNTIME=/root/localocr-runtimes/<unique-candidate-name> \
 激活必须匹配该候选实际源码、依赖和模型的通过回执，且服务已停止。切换采用原子链接，不回写开发源码。之后正常 `start_server.ps1`，用已知非私人样例经 Windows wrapper 验证真实推理、输出绑定、缓存复用和资源释放。`/health` 成功只是协调器就绪，不等于 GPU 或质量验收。
 
 ```bash
+# 撤掉验收时指定的候选，按正式入口回读 current。
+unset LOCALOCR_RUNTIME
 bash scripts/run_in_wsl.sh scripts/manage_runtime.py inspect
 ```
 
