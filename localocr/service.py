@@ -712,6 +712,7 @@ class OCRService:
                             completed_count=len(results),
                             failed_input=str(source),
                             unprocessed_inputs=[str(p) for p in files[len(results)+1:]],
+                            skipped_inputs=skipped_inputs,
                             retryable=False if exc.code == "execution_cancelled" else None,
                         )
                     else:

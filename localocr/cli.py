@@ -7,8 +7,29 @@ import re
 import sys
 
 from .gpu_broker import GpuBrokerLease
-from .runtime import DEFAULT_TIMEOUT_SEC, MAX_TIMEOUT_SEC
+from .runtime import DEFAULT_TIMEOUT_SEC, MAX_TIMEOUT_SEC, ExecutionError
 from .service import OCRService
+
+
+def _report_files(batch: dict) -> None:
+    results = batch.get("results", [])
+    for index, result in enumerate(results, 1):
+        label = f"{index}/{len(results)}" if batch.get("ok") else "已完成"
+        print(
+            f"[{label}] {result['source_file']} -> "
+            f"{result['model_id']} | {result['output_files']['md']}",
+            flush=True,
+        )
+    for item in batch.get("skipped_inputs", []):
+        reason = {"missing": "文件不存在", "unsupported": "不支持此格式"}.get(item["status"], item["status"])
+        print(f"[跳过] {item['path']}（{reason}）", file=sys.stderr)
+    if batch.get("failed_input"):
+        print(f"[未完成] {batch['failed_input']}", file=sys.stderr)
+    partial = batch.get("partial_output_files") or {}
+    if partial.get("md"):
+        print(f"[部分结果] {partial['md']}", file=sys.stderr)
+    for path in batch.get("unprocessed_inputs", []):
+        print(f"[未处理] {path}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,24 +83,23 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=args.out_dir,
             timeout_sec=args.timeout_sec,
         )
+        _report_files(response)
         if not response["ok"]:
             print(
                 f"[忙碌] {response.get('job_key') or ''}；请查询现有任务，不要重复提交。",
                 file=sys.stderr,
             )
             return 3
-        for index, result in enumerate(response["results"], 1):
-            print(
-                f"[{index}/{response['count']}] {result['source_file']} -> "
-                f"{result['model_id']} | {result['output_files']['md']}",
-                flush=True,
-            )
         print(
             f"[完成] {response['count']} 个结果；{response.get('gpu') or args.device}",
             flush=True,
         )
         return 0
     except Exception as exc:
+        context = dict(getattr(exc, "localocr_context", {}))
+        if isinstance(exc, ExecutionError):
+            context.update(exc.context)
+        _report_files(context)
         print(
             f"[失败] {getattr(exc, 'code', type(exc).__name__)}: {exc}",
             file=sys.stderr,
