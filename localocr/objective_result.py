@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -594,6 +595,15 @@ def _source_info(path: Path) -> dict[str, Any]:
     }
 
 
+def _read_grayscale(path: Path, cv2):
+    if os.name == "nt" and not str(path).isascii():
+        # Native Windows OpenCV can misread non-ASCII paths. Decode the same bytes.
+        import numpy as np
+
+        return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+
+
 def _image_readable(path: Path) -> bool:
     try:
         import cv2  # type: ignore
@@ -601,7 +611,7 @@ def _image_readable(path: Path) -> bool:
         # Preserve the optional-decoder behavior for model-free installations.
         return True
     try:
-        image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        image = _read_grayscale(path, cv2)
         return image is not None and image.size > 0
     except Exception:
         return False
@@ -619,7 +629,7 @@ def _uniform_image_evidence(path: Path, source_info: Mapping[str, Any]) -> dict[
     try:
         import cv2  # type: ignore
 
-        image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        image = _read_grayscale(path, cv2)
         if image is None or image.size == 0:
             return None
         mean, stddev = cv2.meanStdDev(image)
